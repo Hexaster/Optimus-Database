@@ -63,6 +63,18 @@ Follow the skill with this run's overrides:
   inspect its outputs, and resolve omissions from the source before finishing.
   It must not delegate further. If delegation is unavailable, report failure;
   do not silently omit images or claim a subagent ran.
+- After extracting A, B, and C, review each named product, construct and experimental
+  arm against the source. Record an ABC link only when cited passages establish
+  that the specific binder, CAR backbone and manufacturing process belong to
+  the same product or arm. If the source establishes a shared protocol, verify
+  which arms used it. A common paper, target, label or proximity is insufficient.
+  For a supported tuple, use a single combination row and link each attributable
+  observation via combination_id. For every tuple, include a supporting evidence
+  row with all three entity IDs, source_id, and citation that locates the linking
+  passages. A context-only row can document a source-described combination with
+  no suitable readout. Never put all three entity IDs on one evidence row merely
+  to group independent facts. Leave unestablished links empty. The runner will
+  create or reuse a combination for a cited evidence row with all three IDs.
 - Follow docs/figure_extraction.md for the figure artifact contract. These
   instructions override the older skill restrictions on subagents/final files.
 - Active YAML fields are the output contract; commented fields must not be emitted.
@@ -691,7 +703,7 @@ def run_one(path: Path, *, out_dir: Path, timeout: int, budget: float | None,
                 saved = json.loads((draft_dir / "document_classification.json").read_text())
                 if saved != classification:
                     raise OutputError("Agent modified runner-owned document classification")
-                output = prepare_output(candidate, document_type=document_type)
+                output = prepare_output(candidate, document_type=document_type, require_abc_support=True)
             reasoning = draft_dir / "reasoning.md"
             # A valid JSONL without a nonempty evidence summary is incomplete extraction output.
             if not reasoning.is_file() or not reasoning.read_text(encoding="utf-8").strip():
