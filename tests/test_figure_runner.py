@@ -51,6 +51,71 @@ def test_full_run_requires_and_publishes_figures(tmp_path, monkeypatch):
     verify_artifacts(tmp_path / "output/paper", source)
 
 
+def abc_entities(*process_ids):
+    return [
+        {"table": "binder", "data": {"binder_id": "A"}},
+        {"table": "car", "data": {"car_id": "B", "modules": []}},
+        *({"table": "manufacturing", "data": {"manufacturing_id": key}} for key in process_ids),
+    ]
+
+
+def test_full_run_assembles_only_cited_abc_tuples(tmp_path, monkeypatch):
+    source = tmp_path / "paper.md"
+    source.write_text("The source describes two arms with the same binder and backbone.")
+    entities = abc_entities("C1", "C2", "C3")
+    combination = {"table": "abc_combination_db1", "data": {
+        "combination_id": "ABC1", "binder_id": "A", "car_id": "B",
+        "manufacturing_id": "C1", "completed_experiment_phase": "in_vitro"}}
+    observations = [{"table": "evidence", "data": {
+        "source_type": "literature", "source_id": "test-source", "binder.binder_id": "A",
+        "car.car_id": "B", "manufacturing.manufacturing_id": process, "citation": citation,
+    }} for process, citation in [("C1", "Methods, arm 1"), ("C2", "Methods, arm 2"),
+                                  ("C2", "Results, arm 2"), (None, "Figure 1"), ("C3", None)]]
+    raw = "".join(json.dumps(row) + "\n" for row in entities + [combination] + observations)
+
+    def fake(path, *, out_dir, **kwargs):
+        bundle(out_dir, path)
+        (out_dir / "data.jsonl").write_text(raw)
+        return success()
+
+    monkeypatch.setattr(runner, "_run_agent", fake)
+    out = tmp_path / "output"
+    result = runner.run_one(source, out_dir=out, timeout=30, budget=None, validation_retries=0)
+    assert result["ok"], result
+    final = out / "paper"
+    verify_artifacts(final, source)
+    assert (final / "original.jsonl").read_text() == raw
+    rows = [json.loads(line) for line in (final / "data.jsonl").read_text().splitlines()]
+    existing, generated = [row["data"] for row in rows if row["table"] == "abc_combination_db1"]
+    evidence = [row["data"] for row in rows if row["table"] == "evidence"]
+    assert [item["combination_id"] for item in evidence] == [
+        existing["combination_id"], generated["combination_id"], generated["combination_id"], None, None,
+    ]
+    assert existing["completed_experiment_phase"] == "in_vitro"
+    assert generated["completed_experiment_phase"] is None
+    assert generated["manufacturing_id"] == evidence[1]["manufacturing.manufacturing_id"]
+    assert existing["manufacturing_id"] != generated["manufacturing_id"]
+
+
+@pytest.mark.parametrize("support, reason", [
+    (None, "ABC combination requires an evidence row"),
+    ("C2", "conflicts with the linked ABC combination"),
+])
+def test_fresh_abc_validation_rejects_missing_or_conflicting_support(tmp_path, support, reason):
+    rows = abc_entities("C1", "C2")
+    rows.append({"table": "abc_combination_db1", "data": {
+        "combination_id": "ABC", "binder_id": "A", "car_id": "B", "manufacturing_id": "C1"}})
+    if support:
+        rows.append({"table": "evidence", "data": {
+            "combination_id": "ABC", "source_type": "literature", "source_id": "test-source",
+            "citation": "Methods", "binder.binder_id": "A", "car.car_id": "B",
+            "manufacturing.manufacturing_id": support}})
+    path = tmp_path / "candidate.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(runner.OutputError, match=reason):
+        runner.prepare_output(path, require_abc_support=True)
+
+
 def test_missing_figures_preserves_previous_output(tmp_path, monkeypatch):
     """A coordinator that forgets its image task cannot replace a good existing bundle."""
     source = tmp_path / "paper.md"
