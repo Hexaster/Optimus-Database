@@ -147,7 +147,66 @@ def _unique_object(pairs):
     return result
 
 
-def prepare_output(path: Path, *, document_type: str | None = None) -> str:
+def _assemble_abc_combinations(rows, locations, schema):
+    """Materialize tuples asserted by a single cited evidence row."""
+    combination_fields = schema.tables[schema.combination_table]
+    combinations_by_id = {}
+    id_by_tuple = {}
+    combination_locations = {}
+    for row, loc in zip(rows, locations):
+        if row.table == schema.combination_table:
+            combination_id = row.data["combination_id"]
+            components = tuple(row.data[entity.id_column] for entity in schema.entities)
+            if components in id_by_tuple:
+                _fail(f"{loc}.{schema.combination_table}", "duplicate A/B/C tuple in this source")
+            combinations_by_id[combination_id] = components
+            id_by_tuple[components] = combination_id
+            combination_locations[combination_id] = loc
+
+    added = []
+    supported = set()
+    for row, loc in zip(rows, locations):
+        if row.table != schema.evidence_table:
+            continue
+        data = row.data
+        components = tuple(data[entity.fk_column] for entity in schema.entities)
+        combination_id = data["combination_id"]
+        has_support = None not in components and bool(
+            data["source_id"].strip() and (data["citation"] or "").strip())
+        if combination_id is not None:
+            linked = combinations_by_id[combination_id]
+            for entity, owner, expected in zip(schema.entities, components, linked):
+                if owner is not None and owner != expected:
+                    _fail(f"{loc}.evidence.{entity.fk_column}", "conflicts with the linked ABC combination")
+            if has_support:
+                supported.add(combination_id)
+            continue
+        if not has_support:
+            continue
+
+        combination_id = id_by_tuple.get(components)
+        if combination_id is None:
+            combination_id = str(uuid4())
+            combination = {"combination_id": combination_id}
+            combination.update((entity.id_column, component)
+                               for entity, component in zip(schema.entities, components))
+            added.append(NormalizedData(table=schema.combination_table, data=_object(
+                combination, combination_fields, f"{loc}.derived_combination")))
+            id_by_tuple[components] = combination_id
+        data["combination_id"] = combination_id
+        supported.add(combination_id)
+
+    for combination_id, loc in combination_locations.items():
+        if combination_id not in supported:
+            _fail(f"{loc}.{schema.combination_table}", "ABC combination requires an evidence row "
+                  "with the same three entity references, source_id and citation")
+    # Preserve the draft's line numbers for source review and figure references.
+    rows.extend(added)
+
+
+def prepare_output(
+    path: Path, *, document_type: str | None = None, require_abc_support: bool = False,
+) -> str:
     """Return canonical JSONL; never modify the candidate on validation failure.
 
     Agent IDs are document-local reference labels, replaced with UUID4s only
@@ -263,6 +322,8 @@ def prepare_output(path: Path, *, document_type: str | None = None) -> str:
                     _fail(loc, f"{entity.kind} measurements require its entity reference")
     if document_type == "patent" and not any(row.table == "patent" for row in rows):
         _fail("data.jsonl", "patent classification requires a patent record, even with missing claims")
+    if require_abc_support:
+        _assemble_abc_combinations(rows, locations, schema)
     normalized = normalize_rows(rows, schema)
     # Build mapped values from normalized.
     return "".join(json.dumps({"table": row.table, "data": row.data},
